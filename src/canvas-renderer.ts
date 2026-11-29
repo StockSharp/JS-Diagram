@@ -2342,17 +2342,20 @@ export class Diagram {
     private commitNodeDrag(): void {
         if (this.dragNode === null) return;
 
+        const origins = this.dragStart.some(({ n, x, y }) => n.x !== x || n.y !== y)
+            ? [...this.dragStart, ...this.makeRoomForDrag()]
+            : this.dragStart;
         // Capture before/after positions so the whole multi-node
         // drag is ONE undo step. Skip the action if nothing
         // actually moved (a "click" that bypassed the threshold).
-        const moves = this.dragStart
+        const moves = origins
             .map((it) => ({ id: it.n.id, fromX: it.x, fromY: it.y, toX: it.n.x, toY: it.n.y }))
             .filter((m) => m.fromX !== m.toX || m.fromY !== m.toY);
         // Announce the same set the undo step records. Emitting for every node the drag
         // touched reported a move for a plain selection click -- one per selected node --
         // and a host doing dirty tracking marked the strategy modified for nothing.
         const moved = new Set(moves.map((m) => m.id));
-        for (const it of this.dragStart) {
+        for (const it of origins) {
             if (moved.has(it.n.id)) this.emit('nodeMoved', { node: it.n });
         }
         this.dragNode = null;
@@ -2363,7 +2366,47 @@ export class Diagram {
                 undo: () => { for (const m of moves) this.doMoveNode(m.id, m.fromX, m.fromY); },
                 label: 'drag',
             });
+            this.scheduleDraw();
         }
+    }
+
+    // Move covered blocks to the nearest free position along an axis.
+    private makeRoomForDrag(): Array<{ n: NodeModel; x: number; y: number }> {
+        const dragged = new Set(this.dragStart.map(({ n }) => n));
+        const displaced: Array<{ n: NodeModel; x: number; y: number }> = [];
+        const gap = 10;
+        const intersects = (node: NodeModel, x: number, y: number, obstacle: NodeModel): boolean =>
+            x < obstacle.x + obstacle.w && obstacle.x < x + node.w
+            && y < obstacle.y + obstacle.h && obstacle.y < y + node.h;
+
+        for (const node of this.nodes) {
+            if (dragged.has(node) || !this.dragStart.some(({ n }) => intersects(node, node.x, node.y, n))) continue;
+
+            const obstacles = this.nodes.filter((other) => other !== node);
+            let nearestX = node.x;
+            let nearestY = node.y;
+            let shortest = Number.POSITIVE_INFINITY;
+            const consider = (x: number, y: number): void => {
+                const dx = x - node.x;
+                const dy = y - node.y;
+                const distance = dx * dx + dy * dy;
+                if (distance >= shortest || obstacles.some((obstacle) => intersects(node, x, y, obstacle))) return;
+                nearestX = x;
+                nearestY = y;
+                shortest = distance;
+            };
+            for (const obstacle of obstacles) {
+                consider(obstacle.x + obstacle.w + gap, node.y);
+                consider(obstacle.x - node.w - gap, node.y);
+                consider(node.x, obstacle.y + obstacle.h + gap);
+                consider(node.x, obstacle.y - node.h - gap);
+            }
+            displaced.push({ n: node, x: node.x, y: node.y });
+            node.x = nearestX;
+            node.y = nearestY;
+            this.layoutNode(node);
+        }
+        return displaced;
     }
 
     // Hit-test at screen coords and emit a contextMenu event. Ends whatever gesture was in

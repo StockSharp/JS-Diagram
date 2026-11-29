@@ -904,6 +904,57 @@ test('grid snapping keeps a dragged group rigid and records one undo action', ()
     assert.deepEqual(diagram.saveDocument().nodes.map(({ x, y }) => [x, y]), [[16, 22], [60, 70]]);
 });
 
+test('dragging a block into another makes room and records both positions in one undo', () => {
+    const { diagram, host, fakeWindow } = makeDiagram();
+    diagram.load([source, sink, { id: 'third', name: 'Third', x: 300, y: 110 }], [
+        { from: 'source', fromPort: 'out', to: 'sink', toPort: 'in' },
+    ]);
+    diagram.setGridSnap(true, 10);
+    const renderer = diagram as unknown as {
+        findNode(id: string): {
+            x: number; y: number; w: number; h: number;
+            inPorts: Array<{ cx: number; cy: number }>;
+        } | undefined;
+        toScreen(x: number, y: number): [number, number];
+    };
+    const a = renderer.findNode('source')!;
+    const b = renderer.findNode('sink')!;
+    const third = renderer.findNode('third')!;
+    const input = b.inPorts[0];
+    const inputOffset = [input.cx - b.x, input.cy - b.y];
+    const positions = () => Object.fromEntries(diagram.save().nodes.map(({ id, x, y }) => [id, [x, y]]));
+    const before = positions();
+    const wires = diagram.save().links;
+    const moved: string[] = [];
+    diagram.on('nodeMoved', ({ node }) => moved.push(node.id));
+    const [startX, startY] = renderer.toScreen(a.x + a.w / 2, a.y + a.h / 2);
+    const [endX, endY] = renderer.toScreen(b.x + a.w / 2, b.y + a.h / 2);
+    host.canvas!.dispatch('pointerdown', {
+        clientX: startX, clientY: startY, pointerId: 1, pointerType: 'mouse', button: 0,
+        shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,
+    });
+    host.canvas!.dispatch('pointermove', { clientX: endX, clientY: endY });
+    fakeWindow.dispatch('pointerup', { clientX: endX, clientY: endY, shiftKey: false });
+
+    assert.deepEqual([a.x, a.y], [300, 20]);
+    assert.notDeepEqual([b.x, b.y], [300, 20]);
+    assert.deepEqual([third.x, third.y], [300, 110]);
+    const separate = (other: typeof b) => b.x + b.w <= other.x || other.x + other.w <= b.x
+        || b.y + b.h <= other.y || other.y + other.h <= b.y;
+    assert.ok(separate(a) && separate(third));
+    assert.deepEqual([input.cx - b.x, input.cy - b.y], inputOffset);
+    assert.deepEqual(moved, ['source', 'sink']);
+    const after = positions();
+    assert.deepEqual(diagram.save().links, wires);
+    diagram.undo();
+    assert.deepEqual(positions(), before);
+    assert.deepEqual(diagram.save().links, wires);
+    assert.equal(diagram.canUndo(), false);
+    diagram.redo();
+    assert.deepEqual(positions(), after);
+    assert.deepEqual(diagram.save().links, wires);
+});
+
 test('arrow keys nudge the selection using the configured grid step', () => {
     const { diagram, host } = makeDiagram();
     diagram.load([{ id: 'node', name: 'Node', x: 13, y: 17 }], []);
